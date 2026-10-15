@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 // Copyright (c) 2026 OpenAgenet contributors
 //
 // Initial author: JINLIANG XU
