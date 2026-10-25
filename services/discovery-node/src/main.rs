@@ -102,6 +102,12 @@ struct DiscoverySyncRequest {
     max_publications: Option<usize>,
     #[serde(rename = "cursorHint", default)]
     cursor_hint: Option<i64>,
+
+    /// Explicit operator-triggered repair replay. Repair items may have a
+    /// publication cursor at or below the current watermark; the watermark
+    /// itself is never moved backwards.
+    #[serde(default)]
+    repair: bool,
     #[serde(default)]
     items: Vec<DiscoveryNotificationItem>,
 }
@@ -2773,14 +2779,26 @@ async fn sync_resources_from_cdn_items(
     let candidate_items = items
         .into_iter()
         .take(max_publications)
-        .filter(|item| item.publication_cursor > start_cursor)
+        .filter(|item| {
+            if request.repair {
+                // Repair is a replay operation only.  Never let it consume a
+                // future publication or advance the normal sync watermark.
+                item.publication_cursor <= start_cursor
+            } else {
+                item.publication_cursor > start_cursor
+            }
+        })
         .take_while(|item| item.publication_cursor <= target_cursor)
         .collect::<Vec<_>>();
     let batch_packages = fetch_cdn_resource_packages_batch(&state, &cdn_base, &candidate_items)
         .await
         .unwrap_or_default();
     for item in candidate_items {
-        if item.publication_cursor <= start_cursor {
+        if request.repair {
+            if item.publication_cursor > start_cursor {
+                continue;
+            }
+        } else if item.publication_cursor <= start_cursor {
             continue;
         }
         if item.publication_cursor > target_cursor {
