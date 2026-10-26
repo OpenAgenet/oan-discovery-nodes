@@ -60,7 +60,7 @@ const DISCOVERY_PACKAGE_TABLE: &str = "discovery_packages";
 const DISCOVERY_REJECTED_TABLE: &str = "discovery_rejected_packages";
 const DISCOVERY_SEMANTIC_INDEX_TABLE: &str = "discovery_semantic_index";
 const DISCOVERY_INTENT_INDEX_TABLE: &str = "discovery_intent_index";
-const DISCOVERY_INDEX_STATS_CACHE_TTL_MS: u64 = 500;
+const DISCOVERY_INDEX_STATS_CACHE_TTL_MS: u64 = 60_000;
 const DISCOVERY_CDN_CURSOR_KEY: &str = "cdn_publication_cursor";
 const DISCOVERY_QUERY_STATS_TABLE: &str = "discovery_query_stats";
 const DEFAULT_SEMANTIC_DIMENSION: usize = 64;
@@ -3633,16 +3633,17 @@ async fn api_index_stats(State(state): State<AppState>) -> ApiResult<Value> {
 }
 
 async fn discovery_index_stats_body(state: &AppState) -> Result<Value> {
-    let generated_at = Utc::now();
-    if let Ok(cache) = state.index_stats_cache.try_lock() {
-        if let Some(cached) = cache.as_ref() {
-            if cached.captured_at.elapsed()
-                <= StdDuration::from_millis(DISCOVERY_INDEX_STATS_CACHE_TTL_MS)
-            {
-                return Ok(cached.body.clone());
-            }
+    // Hold the async lock through collection: simultaneous readers/reporters
+    // must not each launch the same expensive database aggregations.
+    let mut cache = state.index_stats_cache.lock().await;
+    if let Some(cached) = cache.as_ref() {
+        if cached.captured_at.elapsed()
+            <= StdDuration::from_millis(DISCOVERY_INDEX_STATS_CACHE_TTL_MS)
+        {
+            return Ok(cached.body.clone());
         }
     }
+    let generated_at = Utc::now();
     let sync_cursor = read_sync_cursor(state).await?;
     let mut body = if let Some(postgres) = &state.postgres {
         let total_row = sqlx::query(&format!("SELECT COUNT(*) FROM {DISCOVERY_PACKAGE_TABLE}"))
@@ -3720,12 +3721,10 @@ async fn discovery_index_stats_body(state: &AppState) -> Result<Value> {
             semantic_indexing_status_json(state).await,
         );
     }
-    if let Ok(mut cache) = state.index_stats_cache.try_lock() {
-        *cache = Some(CachedIndexStats {
-            captured_at: Instant::now(),
-            body: body.clone(),
-        });
-    }
+    *cache = Some(CachedIndexStats {
+        captured_at: Instant::now(),
+        body: body.clone(),
+    });
     Ok(body)
 }
 
