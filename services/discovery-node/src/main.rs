@@ -3258,6 +3258,19 @@ async fn resource_query(
     State(state): State<AppState>,
     Json(query): Json<ResourceDiscoveryQuery>,
 ) -> ApiResult<ResourceDiscoveryResponse> {
+    resource_query_with_policy(state, query, QueryDomainPolicy::Enforce).await
+}
+
+#[derive(Clone, Copy)]
+enum QueryDomainPolicy {
+    Enforce,
+}
+
+async fn resource_query_with_policy(
+    state: AppState,
+    query: ResourceDiscoveryQuery,
+    domain_policy: QueryDomainPolicy,
+) -> ApiResult<ResourceDiscoveryResponse> {
     let started = Instant::now();
     record_discovery_query_stat(&state)
         .await
@@ -3271,9 +3284,10 @@ async fn resource_query(
         let candidates = package
             .filter(|package| {
                 resource_matches_exact_did_query(package, &query)
-                    && authorized_domains_cover(
+                    && query_authorized_domains_cover(
                         &allowed_domains,
                         &package.metadata.authorized_domains,
+                        domain_policy,
                     )
             })
             .map(|package| discovery_candidate_from_package(package, 1.0))
@@ -6611,6 +6625,12 @@ fn authorized_domains_cover(granted: &[String], requested: &[String]) -> bool {
             .iter()
             .any(|granted_domain| authorized_domain_covers(granted_domain, requested_domain))
     })
+}
+
+fn query_authorized_domains_cover(granted: &[String], requested: &[String], policy: QueryDomainPolicy) -> bool {
+    match policy {
+        QueryDomainPolicy::Enforce => authorized_domains_cover(granted, requested),
+    }
 }
 
 fn semantic_candidate_limit(query_limit: u32, config: &SemanticSearchConfig) -> i64 {
