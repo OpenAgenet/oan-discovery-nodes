@@ -5,6 +5,10 @@
 // Initial author: JINLIANG XU
 // Email: jlxufly@gmail.com
 
+mod config;
+mod runtime_config;
+use config::*;
+
 use anyhow::{anyhow, Context, Result};
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -44,10 +48,10 @@ use sqlx::{Postgres, QueryBuilder, Row, Sqlite};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    env, fs,
+    fs,
     io::{BufWriter, Write},
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, OnceLock},
     time::{Duration as StdDuration, Instant},
 };
@@ -199,299 +203,6 @@ struct DiscoveryPageQuery {
     limit: Option<u32>,
     #[serde(default)]
     status: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct Config {
-    server: ServerConfig,
-    #[serde(default)]
-    cors: CorsConfig,
-    #[serde(default)]
-    debug: DebugConfig,
-    #[serde(default)]
-    stats_report: StatsReportConfig,
-    #[serde(default, rename = "semanticSearch")]
-    semantic_search: SemanticSearchConfig,
-    upstream: UpstreamConfig,
-    paths: PathConfig,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct ServerConfig {
-    host: String,
-    port: u16,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct CorsConfig {
-    #[serde(default)]
-    allowed_origins: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct DebugConfig {
-    #[serde(default)]
-    export_snapshots: bool,
-    #[serde(default = "default_debug_export_interval_ms")]
-    export_interval_ms: u64,
-}
-
-impl Default for DebugConfig {
-    fn default() -> Self {
-        Self {
-            export_snapshots: false,
-            export_interval_ms: default_debug_export_interval_ms(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct UpstreamConfig {
-    root_endpoint: String,
-    #[serde(default)]
-    cdn_endpoint: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct PathConfig {
-    data_dir: PathBuf,
-    index_dir: PathBuf,
-    #[serde(default = "default_identity_file")]
-    identity_file: PathBuf,
-    #[serde(default)]
-    database_url: Option<String>,
-}
-
-fn default_identity_file() -> PathBuf {
-    PathBuf::from("../../data/discovery/identity.json")
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct StatsReportConfig {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default)]
-    node_id: Option<String>,
-    #[serde(default)]
-    endpoint: Option<String>,
-    #[serde(default)]
-    token: Option<String>,
-    #[serde(default = "default_stats_report_interval_seconds")]
-    interval_seconds: u64,
-}
-
-impl Default for StatsReportConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            node_id: None,
-            endpoint: None,
-            token: None,
-            interval_seconds: default_stats_report_interval_seconds(),
-        }
-    }
-}
-
-fn default_debug_export_interval_ms() -> u64 {
-    2_000
-}
-
-fn default_stats_report_interval_seconds() -> u64 {
-    60
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct SemanticSearchConfig {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default = "default_semantic_engine")]
-    engine: String,
-    #[serde(default = "default_semantic_fallback")]
-    fallback: String,
-    #[serde(default = "default_semantic_mode", rename = "defaultMode")]
-    default_mode: String,
-    #[serde(
-        default = "default_semantic_candidate_multiplier",
-        rename = "candidateMultiplier"
-    )]
-    candidate_multiplier: u32,
-    #[serde(default = "default_semantic_max_candidates", rename = "maxCandidates")]
-    max_candidates: u32,
-    #[serde(
-        default = "default_semantic_explain_enabled",
-        rename = "explainEnabled"
-    )]
-    explain_enabled: bool,
-    #[serde(default)]
-    embedding: SemanticEmbeddingConfig,
-    #[serde(default)]
-    filters: SemanticFilterConfig,
-}
-
-impl Default for SemanticSearchConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            engine: default_semantic_engine(),
-            fallback: default_semantic_fallback(),
-            default_mode: default_semantic_mode(),
-            candidate_multiplier: default_semantic_candidate_multiplier(),
-            max_candidates: default_semantic_max_candidates(),
-            explain_enabled: default_semantic_explain_enabled(),
-            embedding: SemanticEmbeddingConfig::default(),
-            filters: SemanticFilterConfig::default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct SemanticEmbeddingConfig {
-    #[serde(default = "default_semantic_embedding_provider")]
-    provider: String,
-    #[serde(default)]
-    endpoint: Option<String>,
-    #[serde(default, rename = "healthEndpoint")]
-    health_endpoint: Option<String>,
-    #[serde(default, rename = "modelPath")]
-    model_path: Option<String>,
-    #[serde(default = "default_semantic_embedding_model", rename = "modelName")]
-    model_name: String,
-    #[serde(default, rename = "modelVersion")]
-    model_version: Option<String>,
-    #[serde(default, rename = "strictModelVersion")]
-    strict_model_version: bool,
-    #[serde(default, rename = "dtype")]
-    dtype: Option<String>,
-    #[serde(default = "default_semantic_dimension")]
-    dimension: usize,
-    #[serde(
-        default = "default_semantic_embedding_timeout_ms",
-        rename = "timeoutMs"
-    )]
-    timeout_ms: u64,
-    #[serde(
-        default = "default_semantic_embedding_batch_size",
-        rename = "batchSize"
-    )]
-    batch_size: usize,
-    #[serde(
-        default = "default_semantic_embedding_max_input_chars",
-        rename = "maxInputChars"
-    )]
-    max_input_chars: usize,
-}
-
-impl Default for SemanticEmbeddingConfig {
-    fn default() -> Self {
-        Self {
-            provider: default_semantic_embedding_provider(),
-            endpoint: None,
-            health_endpoint: None,
-            model_path: None,
-            model_name: default_semantic_embedding_model(),
-            model_version: None,
-            strict_model_version: false,
-            dtype: None,
-            dimension: default_semantic_dimension(),
-            timeout_ms: default_semantic_embedding_timeout_ms(),
-            batch_size: default_semantic_embedding_batch_size(),
-            max_input_chars: default_semantic_embedding_max_input_chars(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct SemanticFilterConfig {
-    #[serde(
-        default = "default_semantic_resource_type_filter",
-        rename = "resourceType"
-    )]
-    resource_type: String,
-    #[serde(
-        default = "default_semantic_capability_tags_filter",
-        rename = "capabilityTags"
-    )]
-    capability_tags: String,
-    #[serde(default = "default_semantic_protocol_filter")]
-    protocol: String,
-}
-
-impl Default for SemanticFilterConfig {
-    fn default() -> Self {
-        Self {
-            resource_type: default_semantic_resource_type_filter(),
-            capability_tags: default_semantic_capability_tags_filter(),
-            protocol: default_semantic_protocol_filter(),
-        }
-    }
-}
-
-fn default_semantic_engine() -> String {
-    "pgvector".to_owned()
-}
-
-fn default_semantic_fallback() -> String {
-    "keyword".to_owned()
-}
-
-fn default_semantic_mode() -> String {
-    "hybrid".to_owned()
-}
-
-fn default_semantic_candidate_multiplier() -> u32 {
-    8
-}
-
-fn default_semantic_max_candidates() -> u32 {
-    500
-}
-
-fn default_semantic_explain_enabled() -> bool {
-    true
-}
-
-fn default_semantic_embedding_provider() -> String {
-    "deterministic-local".to_owned()
-}
-
-fn default_semantic_embedding_model() -> String {
-    "oan-deterministic-local-v1".to_owned()
-}
-
-fn default_semantic_dimension() -> usize {
-    DEFAULT_SEMANTIC_DIMENSION
-}
-
-fn default_semantic_embedding_timeout_ms() -> u64 {
-    2_000
-}
-
-fn default_semantic_embedding_batch_size() -> usize {
-    8
-}
-
-fn default_semantic_embedding_max_input_chars() -> usize {
-    6_000
-}
-
-fn default_semantic_evaluation_package_version() -> String {
-    "1".to_owned()
-}
-
-fn default_semantic_resource_type_filter() -> String {
-    "hard".to_owned()
-}
-
-fn default_semantic_capability_tags_filter() -> String {
-    "hard".to_owned()
-}
-
-fn default_semantic_protocol_filter() -> String {
-    "hard".to_owned()
 }
 
 #[derive(Clone)]
@@ -965,42 +676,6 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = std::result::Result<Json<T>, ApiError>;
 
-fn parse_semantic_cli_args(args: &[String]) -> Result<(String, SemanticRebuildStage, bool)> {
-    let mut config_path = "services/discovery-node/config.example.toml".to_owned();
-    let mut stage = SemanticRebuildStage::Both;
-    let mut reset = false;
-    let mut index = 1usize;
-    while index < args.len() {
-        let arg = &args[index];
-        match arg.as_str() {
-            "--reset" => {
-                reset = true;
-                index += 1;
-            }
-            "--stage" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| anyhow!("missing_semantic_rebuild_stage"))?;
-                stage = SemanticRebuildStage::from_arg(value)?;
-                index += 2;
-            }
-            value if value.starts_with("--stage=") => {
-                let value = value.split_once('=').map(|(_, rhs)| rhs).unwrap_or("");
-                stage = SemanticRebuildStage::from_arg(value)?;
-                index += 1;
-            }
-            value if value.starts_with("--") => {
-                index += 1;
-            }
-            value => {
-                config_path = value.to_owned();
-                index += 1;
-            }
-        }
-    }
-    Ok((config_path, stage, reset))
-}
-
 fn semantic_rebuild_progress_key(stage: SemanticRebuildStage) -> String {
     format!("semantic_rebuild_progress:{}", stage.as_str())
 }
@@ -1013,83 +688,64 @@ fn semantic_rebuild_skip_prefix(stage: Option<SemanticRebuildStage>) -> String {
 }
 
 fn main() -> Result<()> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_stack_size(8 * 1024 * 1024)
-        .build()?
-        .block_on(async { tokio::spawn(async_main()).await? })
+    let cli = oan_config::NodeCli::parse();
+    if cli.legacy_config.is_some() {
+        eprintln!("deprecated positional configuration path; use --config");
+    }
+    let path = cli.path("services/discovery-node/config.example.toml")?;
+    let (config, sources) = load_config_details(path.to_string_lossy().into_owned())?;
+    if cli.inspect(&config, &sources)? {
+        return Ok(());
+    }
+    let runtime = config.runtime.build()?;
+    oan_crypto::initialize_did_verification_executor(config.runtime.did_verification)
+        .map_err(|e| anyhow!(e))?;
+    runtime.block_on(async { tokio::spawn(async_main(config, cli.command)).await? })
 }
 
-async fn async_main() -> Result<()> {
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    if args
-        .first()
-        .is_some_and(|value| value == "semantic-rebuild")
-    {
-        let (config_path, stage, reset) = parse_semantic_cli_args(&args)?;
-        let state = build_app_state(load_config(config_path)?).await?;
-        let report = rebuild_semantic_indexes(&state, reset, stage).await?;
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
+async fn async_main(config: Config, command: Option<oan_config::NodeCommand>) -> Result<()> {
+    use oan_config::NodeCommand;
+    match command {
+        Some(NodeCommand::SemanticRebuild(args)) => {
+            let state = build_app_state(config).await?;
+            let stage = SemanticRebuildStage::from_arg(&args.stage)?;
+            let report = rebuild_semantic_indexes(&state, args.reset, stage).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        Some(NodeCommand::SemanticBackfillSkipped(args)) => {
+            let state = build_app_state(config).await?;
+            let stage = SemanticRebuildStage::from_arg(&args.stage)?;
+            let report = backfill_skipped_semantic_indexes(&state, stage).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        Some(NodeCommand::SemanticEvaluate(args)) => {
+            let suite =
+                args.suite_path("services/discovery-node/evaluation/real-resource-smoke.v1.json");
+            let state = build_app_state(config).await?;
+            let report = evaluate_semantic_discovery(&state, &suite).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        Some(NodeCommand::SemanticRebuildEvaluate(args)) => {
+            let suite =
+                args.suite_path("services/discovery-node/evaluation/real-resource-smoke.v1.json");
+            let state = build_app_state(config).await?;
+            let seed_count = seed_semantic_evaluation_packages(&state, &suite).await?;
+            let rebuild =
+                rebuild_semantic_indexes(&state, true, SemanticRebuildStage::Both).await?;
+            let evaluation = evaluate_semantic_discovery(&state, &suite).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &json!({"seedPackageCount": seed_count, "rebuild": rebuild, "evaluation": evaluation})
+                )?
+            );
+            return Ok(());
+        }
+        _ => {}
     }
-    if args
-        .first()
-        .is_some_and(|value| value == "semantic-backfill-skipped")
-    {
-        let (config_path, stage, _) = parse_semantic_cli_args(&args)?;
-        let state = build_app_state(load_config(config_path)?).await?;
-        let report = backfill_skipped_semantic_indexes(&state, stage).await?;
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "semantic-evaluate")
-    {
-        let config_path = args
-            .get(1)
-            .cloned()
-            .unwrap_or_else(|| "services/discovery-node/config.example.toml".to_owned());
-        let suite_path = args.get(2).cloned().unwrap_or_else(|| {
-            "services/discovery-node/evaluation/real-resource-smoke.v1.json".to_owned()
-        });
-        let state = build_app_state(load_config(config_path)?).await?;
-        let report = evaluate_semantic_discovery(&state, &PathBuf::from(suite_path)).await?;
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    if args
-        .first()
-        .is_some_and(|value| value == "semantic-rebuild-evaluate")
-    {
-        let config_path = args
-            .get(1)
-            .cloned()
-            .unwrap_or_else(|| "services/discovery-node/config.example.toml".to_owned());
-        let suite_path = args.get(2).cloned().unwrap_or_else(|| {
-            "services/discovery-node/evaluation/real-resource-smoke.v1.json".to_owned()
-        });
-        let state = build_app_state(load_config(config_path)?).await?;
-        let suite_path = PathBuf::from(suite_path);
-        let seed_count = seed_semantic_evaluation_packages(&state, &suite_path).await?;
-        let rebuild = rebuild_semantic_indexes(&state, true, SemanticRebuildStage::Both).await?;
-        let evaluation = evaluate_semantic_discovery(&state, &suite_path).await?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "seedPackageCount": seed_count,
-                "rebuild": rebuild,
-                "evaluation": evaluation
-            }))?
-        );
-        return Ok(());
-    }
-    let config_path = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "services/discovery-node/config.example.toml".to_owned());
-    let config = load_config(config_path)?;
-    validate_stats_report_config(&config.stats_report)?;
     let state = build_app_state(config.clone()).await?;
 
     let app = Router::new()
@@ -1178,7 +834,11 @@ async fn build_app_state(config: Config) -> Result<AppState> {
             let database = DatabaseConfig::parse(url)?;
             match database.backend() {
                 DatabaseBackend::Sqlite => {
-                    let sqlite = SqliteJsonStore::connect(url).await?;
+                    let sqlite = SqliteJsonStore::connect_with_pool(
+                        url,
+                        &runtime_config::pool_options(&config.database.pool, url)?,
+                    )
+                    .await?;
                     initialize_discovery_sqlite(&sqlite).await?;
                     if config.semantic_search.enabled {
                         semantic = SemanticRuntimeState::disabled(
@@ -1189,7 +849,11 @@ async fn build_app_state(config: Config) -> Result<AppState> {
                     (Some(sqlite), None)
                 }
                 DatabaseBackend::Postgres => {
-                    let postgres = PostgresJsonStore::connect(url).await?;
+                    let postgres = PostgresJsonStore::connect_with_pool(
+                        url,
+                        &runtime_config::pool_options(&config.database.pool, url)?,
+                    )
+                    .await?;
                     initialize_discovery_postgres(&postgres).await?;
                     semantic = initialize_semantic_runtime(&config, Some(&postgres)).await;
                     (None, Some(postgres))
@@ -1224,19 +888,6 @@ async fn build_app_state(config: Config) -> Result<AppState> {
         index_stats_cache: Arc::new(Mutex::new(None)),
     };
     Ok(state)
-}
-
-fn load_config(path: String) -> Result<Config> {
-    let path = PathBuf::from(path);
-    let mut config: Config = toml::from_str(&std::fs::read_to_string(&path)?)?;
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    config.paths.data_dir = resolve_relative(base, &config.paths.data_dir);
-    config.paths.index_dir = resolve_relative(base, &config.paths.index_dir);
-    config.paths.identity_file = resolve_relative(base, &config.paths.identity_file);
-    if let Some(database_url) = config.paths.database_url.as_mut() {
-        *database_url = resolve_database_url(base, database_url);
-    }
-    Ok(config)
 }
 
 fn validate_stats_report_config(config: &StatsReportConfig) -> Result<()> {
@@ -1424,25 +1075,6 @@ async fn sqlite_add_column_if_missing(
             .await?;
     }
     Ok(())
-}
-
-fn resolve_relative(base: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        base.join(path)
-    }
-}
-
-fn resolve_database_url(base: &Path, url: &str) -> String {
-    let Some(raw_path) = url
-        .strip_prefix("sqlite://")
-        .or_else(|| url.strip_prefix("sqlite:"))
-    else {
-        return url.to_owned();
-    };
-    let resolved = resolve_relative(base, Path::new(raw_path));
-    format!("sqlite:{}", resolved.display())
 }
 
 async fn initialize_discovery_postgres(postgres: &PostgresJsonStore) -> Result<()> {
@@ -6627,7 +6259,11 @@ fn authorized_domains_cover(granted: &[String], requested: &[String]) -> bool {
     })
 }
 
-fn query_authorized_domains_cover(granted: &[String], requested: &[String], policy: QueryDomainPolicy) -> bool {
+fn query_authorized_domains_cover(
+    granted: &[String],
+    requested: &[String],
+    policy: QueryDomainPolicy,
+) -> bool {
     match policy {
         QueryDomainPolicy::Enforce => authorized_domains_cover(granted, requested),
     }

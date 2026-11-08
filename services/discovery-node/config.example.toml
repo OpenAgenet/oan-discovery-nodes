@@ -1,7 +1,6 @@
 [server]
 host = "127.0.0.1"
 port = 8002
-endpoint = "http://localhost:8002"
 
 [cors]
 allowed_origins = [
@@ -11,9 +10,6 @@ allowed_origins = [
   "https://openagenet.github.io/oan-site",
 ]
 
-[node]
-name = "Discovery Node"
-role = "discovery"
 
 [upstream]
 root_endpoint = "http://localhost:8000"
@@ -76,3 +72,17 @@ maxInputChars = 6000
 resourceType = "hard"
 capabilityTags = "hard"
 protocol = "hard"
+
+# Optional runtime overrides; omitted values preserve the previous node defaults.
+[runtime.tokio]
+thread_stack_size_mib = 8
+
+[runtime.did_verification]
+worker_count = 6
+queue_capacity = 12
+worker_stack_size_mib = 16
+
+# Backend-specific defaults: PostgreSQL 8 connections; SQLite 32; acquire timeout 30s.
+# [database.pool]
+# max_connections = 8
+# acquire_timeout_seconds = 30
