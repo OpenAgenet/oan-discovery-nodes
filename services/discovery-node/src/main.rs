@@ -1582,7 +1582,7 @@ fn semantic_alias_catalog() -> &'static SemanticAliasCatalog {
             }
             canonical_to_terms.insert(canonical, terms);
         }
-        phrase_to_canonical.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
+        phrase_to_canonical.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
         SemanticAliasCatalog {
             phrase_to_canonical,
             canonical_to_terms,
