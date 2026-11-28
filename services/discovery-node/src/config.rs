@@ -22,10 +22,77 @@ pub(super) struct Config {
     pub debug: DebugConfig,
     #[serde(default)]
     pub stats_report: StatsReportConfig,
+    #[serde(default)]
+    pub security: SecurityConfig,
     #[serde(default, rename = "semanticSearch")]
     pub semantic_search: SemanticSearchConfig,
     pub upstream: UpstreamConfig,
     pub paths: PathConfig,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SecurityConfig {
+    #[serde(default)]
+    pub infrastructure_admission: InfrastructureAdmissionConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InfrastructureAdmissionConfig {
+    #[serde(default = "default_infrastructure_admission_mode")]
+    pub mode: String,
+    #[serde(default = "default_root_did")]
+    pub root_did: String,
+    #[serde(default)]
+    pub allow_optional_legacy_fallback: bool,
+    #[serde(default)]
+    pub runtime_endpoint: Option<String>,
+    #[serde(default)]
+    pub runtime_bearer: Option<String>,
+    #[serde(default)]
+    pub runtime_owner_uid: Option<u32>,
+    #[serde(default)]
+    pub runtime_owner_pid: Option<u32>,
+    #[serde(default)]
+    pub root_did_document_hash: Option<String>,
+    #[serde(default = "default_admission_retry_seconds")]
+    pub retry_seconds: u64,
+    #[serde(default = "default_admission_clock_skew_seconds")]
+    pub max_clock_skew_seconds: i64,
+}
+
+impl Default for InfrastructureAdmissionConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_infrastructure_admission_mode(),
+            root_did: default_root_did(),
+            allow_optional_legacy_fallback: false,
+            runtime_endpoint: None,
+            runtime_bearer: None,
+            runtime_owner_uid: None,
+            runtime_owner_pid: None,
+            root_did_document_hash: None,
+            retry_seconds: default_admission_retry_seconds(),
+            max_clock_skew_seconds: default_admission_clock_skew_seconds(),
+        }
+    }
+}
+
+fn default_infrastructure_admission_mode() -> String {
+    "disabled".to_owned()
+}
+
+fn default_admission_retry_seconds() -> u64 {
+    5
+}
+
+fn default_admission_clock_skew_seconds() -> i64 {
+    300
+}
+
+fn default_root_did() -> String {
+    "did:oan:QwErT:7YpQm9Kx2VnRb6Ts3WfHa4Cd5Ej8LgNz".to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +100,8 @@ pub(super) struct Config {
 pub(super) struct ServerConfig {
     pub host: String,
     pub port: u16,
+    #[serde(default)]
+    pub endpoint: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -326,6 +395,31 @@ pub(super) fn load_config_details(
         eprintln!("{warning}");
     }
     config.runtime.validate()?;
+    if !matches!(
+        config.security.infrastructure_admission.mode.as_str(),
+        "disabled" | "observe" | "optional" | "required"
+    ) {
+        return Err(anyhow::anyhow!(
+            "invalid security.infrastructure_admission.mode"
+        ));
+    }
+    if config.security.infrastructure_admission.mode != "disabled"
+        && config
+            .security
+            .infrastructure_admission
+            .runtime_endpoint
+            .is_some()
+        && config
+            .security
+            .infrastructure_admission
+            .root_did_document_hash
+            .as_deref()
+            .is_none_or(str::is_empty)
+    {
+        return Err(anyhow::anyhow!(
+            "security.infrastructure_admission.root_did_document_hash is required when enabled"
+        ));
+    }
     if config.server.host.trim().is_empty() {
         return Err(anyhow::anyhow!("server.host is required"));
     }
@@ -385,6 +479,50 @@ pub(super) fn resolve_database_url(base: &Path, url: &str) -> String {
 
 const PREFIX: &str = "OAN_DISCOVERY";
 const FIELDS: &[oan_config::Field] = &[
+    oan_config::Field {
+        path: "server.endpoint",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.mode",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.root_did",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.allow_optional_legacy_fallback",
+        kind: oan_config::Kind::Bool,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.runtime_endpoint",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.runtime_bearer",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.runtime_owner_uid",
+        kind: oan_config::Kind::U64,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.runtime_owner_pid",
+        kind: oan_config::Kind::U64,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.root_did_document_hash",
+        kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.retry_seconds",
+        kind: oan_config::Kind::U64,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.max_clock_skew_seconds",
+        kind: oan_config::Kind::I64,
+    },
     oan_config::Field {
         path: "server.host",
         kind: oan_config::Kind::String,

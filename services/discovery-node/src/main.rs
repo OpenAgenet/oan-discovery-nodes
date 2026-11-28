@@ -5,8 +5,10 @@
 // Initial author: JINLIANG XU
 // Email: jlxufly@gmail.com
 
+mod admission;
 mod config;
 mod runtime_config;
+use admission::{spawn_worker, AdmissionMode, AdmissionState, WorkerInput};
 use config::*;
 
 use anyhow::{anyhow, Context, Result};
@@ -26,21 +28,25 @@ use oan_core::{
 };
 use oan_credentials::OanIdentity;
 use oan_crypto::{
-    generate_ed25519_keypair, hash_json_with_suite, private_key_jwk, public_key_jwk,
-    public_key_multibase, sha256_hex, sign_oan_data_integrity, verify_did_document_proof,
-    verify_did_document_proof_standard_blocking, verify_did_document_proof_standard_value_blocking,
-    SigningKey, VerifyingKey,
+    canonical_json_value, generate_ed25519_keypair, hash_json_with_suite, private_key_jwk,
+    public_key_jwk, public_key_multibase, sha256_hex, sign_bytes_multibase,
+    sign_oan_data_integrity, signing_key_from_private_key_jwk, verify_bytes_multibase,
+    verify_did_document_proof, verify_did_document_proof_standard_blocking,
+    verify_did_document_proof_standard_value_blocking, verifying_key_from_method, SigningKey,
+    VerifyingKey,
 };
 use oan_package::{
     hash_resource_metadata_with_suite, ResourceMetadata, ResourcePackage, ResourcePackageClaims,
     RootProof,
 };
+use oan_protocol::infrastructure_admission::InfrastructureAdmissionBinding;
 use oan_protocol::{
     HealthResponse, ResourceDiscoveryCandidate, ResourceDiscoveryQuery, ResourceDiscoveryResponse,
 };
 use oan_semantic_recommender::{
     DiscoverySuggestionContext, DiscoverySuggestionInput, SemanticRecommender,
 };
+use oan_service_security::{find_relationship_method, VerificationRelationship};
 use oan_storage::{DatabaseBackend, DatabaseConfig, JsonStore, PostgresJsonStore, SqliteJsonStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,7 +106,7 @@ fn should_rewake_late_package_retry(exit: LatePackageRetryExit, has_late: bool) 
     has_late && exit != LatePackageRetryExit::Suspended
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct DiscoverySyncRequest {
     #[serde(rename = "maxPublications", default)]
     max_publications: Option<usize>,
@@ -114,9 +120,13 @@ struct DiscoverySyncRequest {
     repair: bool,
     #[serde(default)]
     items: Vec<DiscoveryNotificationItem>,
+    #[serde(rename = "admissionEpoch", default)]
+    admission_epoch: Option<u64>,
+    #[serde(rename = "admissionBinding", default)]
+    admission_binding: Option<InfrastructureAdmissionBinding>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct DiscoveryNotificationItem {
     #[serde(rename = "resourceDid")]
     resource_did: String,
@@ -211,6 +221,7 @@ struct AppState {
     index: JsonStore,
     config: Config,
     did: String,
+    signing_key: SigningKey,
     sqlite: Option<SqliteJsonStore>,
     postgres: Option<PostgresJsonStore>,
     semantic: SemanticRuntimeState,
@@ -222,6 +233,7 @@ struct AppState {
     #[cfg(not(test))]
     late_package_retry_running: Arc<AtomicBool>,
     index_stats_cache: Arc<Mutex<Option<CachedIndexStats>>>,
+    infrastructure_admission: AdmissionState,
 }
 
 #[derive(Clone, Debug)]
@@ -660,6 +672,13 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -750,6 +769,7 @@ async fn async_main(config: Config, command: Option<oan_config::NodeCommand>) ->
 
     let app = Router::new()
         .route("/health", get(health))
+        .route("/ready", get(ready))
         .route("/discovery/did", get(discovery_did_document))
         .route("/routes/{did}", get(route_lookup))
         .route("/discovery/status", get(api_status))
@@ -822,6 +842,8 @@ async fn build_app_state(config: Config) -> Result<AppState> {
         .await
         .map_err(|err| anyhow!("invalid OAN Identity: {err}"))?;
     let did_doc: DidDocument = identity.did_document.clone();
+    let signing_key =
+        signing_key_from_private_key_jwk(CryptoSuite::Ed25519Sha256, &identity.private_key_jwk)?;
     #[cfg(not(test))]
     did_doc
         .validate_infrastructure_profile(ResourceType::DiscoveryNode)
@@ -875,6 +897,7 @@ async fn build_app_state(config: Config) -> Result<AppState> {
         index: JsonStore::new(&config.paths.index_dir),
         config: config.clone(),
         did: identity.did,
+        signing_key,
         sqlite,
         postgres,
         semantic,
@@ -886,7 +909,44 @@ async fn build_app_state(config: Config) -> Result<AppState> {
         #[cfg(not(test))]
         late_package_retry_running: Arc::new(AtomicBool::new(false)),
         index_stats_cache: Arc::new(Mutex::new(None)),
+        infrastructure_admission: AdmissionState::default(),
     };
+    let admission_mode = config
+        .security
+        .infrastructure_admission
+        .mode
+        .parse::<AdmissionMode>()
+        .map_err(|error| anyhow!(error))?;
+    if admission_mode != AdmissionMode::Disabled
+        && config
+            .security
+            .infrastructure_admission
+            .runtime_endpoint
+            .is_some()
+    {
+        let endpoint =
+            config.server.endpoint.clone().ok_or_else(|| {
+                anyhow!("server.endpoint is required for infrastructure admission")
+            })?;
+        let did_document_hash = format!(
+            "sha256:{}",
+            hash_json_with_suite(CryptoSuite::Ed25519Sha256, &did_doc)?
+        );
+        spawn_worker(WorkerInput {
+            config: config.security.infrastructure_admission.clone(),
+            root_endpoint: config.upstream.root_endpoint.clone(),
+            root_did: config.security.infrastructure_admission.root_did.clone(),
+            subject_did: state.did.clone(),
+            endpoint,
+            did_document_hash,
+            signing_key: state.signing_key.clone(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(TokioDuration::from_secs(15))
+                .build()?,
+            state: state.infrastructure_admission.clone(),
+        });
+    }
     Ok(state)
 }
 
@@ -2271,6 +2331,31 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
+async fn ready(State(state): State<AppState>) -> Response {
+    let mode = state
+        .config
+        .security
+        .infrastructure_admission
+        .mode
+        .parse::<AdmissionMode>()
+        .unwrap_or(AdmissionMode::Required);
+    let ready = state.infrastructure_admission.ready(mode);
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({
+            "status": if ready { "ready" } else { "not_ready" },
+            "admissionMode": state.config.security.infrastructure_admission.mode,
+            "rootAdmissionReady": ready,
+        })),
+    )
+        .into_response()
+}
+
 async fn discovery_did_document(State(state): State<AppState>) -> ApiResult<DidDocument> {
     state
         .data
@@ -2360,10 +2445,131 @@ async fn late_package_retry_loop(state: AppState) {
     }
 }
 
+async fn verify_root_sync_binding(
+    state: &AppState,
+    request: &DiscoverySyncRequest,
+    binding: &InfrastructureAdmissionBinding,
+) -> Result<(), String> {
+    let unsigned_request = admission_notification_payload(request);
+    let digest = format!(
+        "sha256:{}",
+        hash_json_with_suite(CryptoSuite::Ed25519Sha256, &unsigned_request)
+            .map_err(|_| "admission_binding_invalid".to_owned())?
+    );
+    if binding.upstream_envelope_digest != digest
+        || binding.method != "POST"
+        || binding.path != "/discovery/resources/sync-authorized"
+    {
+        return Err("admission_binding_invalid".to_owned());
+    }
+    let signed_at = chrono::DateTime::parse_from_rfc3339(&binding.signed_at)
+        .map_err(|_| "admission_binding_invalid".to_owned())?
+        .with_timezone(&Utc);
+    if (Utc::now() - signed_at).num_seconds().abs()
+        > state
+            .config
+            .security
+            .infrastructure_admission
+            .max_clock_skew_seconds
+            .max(0)
+    {
+        return Err("admission_binding_invalid".to_owned());
+    }
+    let response = state
+        .client
+        .get(format!(
+            "{}/root/did",
+            state.config.upstream.root_endpoint.trim_end_matches('/')
+        ))
+        .send()
+        .await
+        .map_err(|_| "admission_runtime_unavailable".to_owned())?;
+    let document: DidDocument = response
+        .json()
+        .await
+        .map_err(|_| "admission_node_signature_invalid".to_owned())?;
+    if document.id != state.config.security.infrastructure_admission.root_did {
+        return Err("admission_node_signature_invalid".to_owned());
+    }
+    let document_hash = format!(
+        "sha256:{}",
+        hash_json_with_suite(CryptoSuite::Ed25519Sha256, &document)
+            .map_err(|_| "admission_node_signature_invalid".to_owned())?
+    );
+    if state
+        .config
+        .security
+        .infrastructure_admission
+        .root_did_document_hash
+        .as_deref()
+        != Some(document_hash.as_str())
+    {
+        return Err("admission_node_signature_invalid".to_owned());
+    }
+    let method = find_relationship_method(
+        &document,
+        VerificationRelationship::Authentication,
+        Some(&binding.verification_method_id),
+    )
+    .map_err(|_| "admission_node_signature_invalid".to_owned())?;
+    let key = verifying_key_from_method(method)
+        .map_err(|_| "admission_node_signature_invalid".to_owned())?;
+    let mut unsigned_binding =
+        serde_json::to_value(binding).map_err(|_| "admission_binding_invalid".to_owned())?;
+    unsigned_binding
+        .as_object_mut()
+        .ok_or_else(|| "admission_binding_invalid".to_owned())?
+        .remove("proof");
+    let bytes = canonical_json_value(&json!({
+        "profile": "oan-infrastructure-admission-signature-v1",
+        "document": unsigned_binding,
+    }));
+    verify_bytes_multibase(&key, bytes.as_bytes(), &binding.proof.proof_value)
+        .map_err(|_| "admission_node_signature_invalid".to_owned())
+}
+
+fn admission_notification_payload(request: &DiscoverySyncRequest) -> Value {
+    json!({
+        "maxPublications": request.max_publications,
+        "cursorHint": request.cursor_hint,
+        "items": request.items,
+    })
+}
+
 async fn sync_resources_from_authorized_summary(
     State(state): State<AppState>,
     Json(request): Json<DiscoverySyncRequest>,
 ) -> ApiResult<Value> {
+    let admission_mode = state
+        .config
+        .security
+        .infrastructure_admission
+        .mode
+        .parse::<AdmissionMode>()
+        .map_err(ApiError::bad_request)?;
+    let admission_enabled = admission_mode != AdmissionMode::Disabled;
+    if admission_enabled {
+        if let Some(binding) = request.admission_binding.as_ref() {
+            let verification = verify_root_sync_binding(&state, &request, binding).await;
+            if admission_mode != AdmissionMode::Observe {
+                verification.map_err(ApiError::unauthorized)?;
+            }
+        }
+    }
+    state
+        .infrastructure_admission
+        .verify_root_request(
+            admission_mode,
+            &state.config.security.infrastructure_admission.root_did,
+            request.admission_epoch,
+            request.admission_binding.as_ref(),
+            state
+                .config
+                .security
+                .infrastructure_admission
+                .allow_optional_legacy_fallback,
+        )
+        .map_err(ApiError::unauthorized)?;
     if request.items.is_empty() {
         return Err(ApiError::bad_request("empty_authorized_summary_items"));
     }
@@ -2542,7 +2748,7 @@ async fn sync_resources_from_cdn_items(
         .map_err(ApiError::internal)?;
     #[cfg(not(test))]
     wake_late_package_retry_task(state.clone());
-    Ok(Json(json!({
+    let mut response = json!({
         "status": "synced",
         "syncMode": "authorized-summary",
         "syncedResourceCount": synced,
@@ -2557,7 +2763,62 @@ async fn sync_resources_from_cdn_items(
         "cursorLag": (target_cursor - cursor).max(0),
         "deltaUpsert": true,
         "rejected": rejected
-    })))
+    });
+    if state.config.security.infrastructure_admission.mode != "disabled" {
+        if let Some(grant) = state.infrastructure_admission.active_grant() {
+            let confirmation = build_discovery_sync_confirmation(&state, &grant, &response)
+                .map_err(ApiError::internal)?;
+            response["admissionEpoch"] = json!(grant.admission_epoch);
+            response["admissionConfirmation"] = serde_json::to_value(confirmation)
+                .map_err(|error| ApiError::internal(error.into()))?;
+        }
+    }
+    Ok(Json(response))
+}
+
+fn build_discovery_sync_confirmation(
+    state: &AppState,
+    grant: &oan_protocol::infrastructure_admission::InfrastructureAdmissionGrant,
+    response: &Value,
+) -> Result<InfrastructureAdmissionBinding> {
+    let response_digest = format!(
+        "sha256:{}",
+        hash_json_with_suite(CryptoSuite::Ed25519Sha256, response)?
+    );
+    let grant_digest = format!(
+        "sha256:{}",
+        hash_json_with_suite(CryptoSuite::Ed25519Sha256, grant)?
+    );
+    let verification_method_id = format!("{}#key-1", state.did);
+    let mut value = json!({
+        "profile": oan_protocol::infrastructure_admission::INFRASTRUCTURE_ADMISSION_BINDING_PROFILE,
+        "sessionId": grant.session_id,
+        "grantDigest": grant_digest,
+        "upstreamEnvelopeDigest": response_digest,
+        "method": "POST",
+        "path": "/discovery/resources/sync-confirm",
+        "signedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "verificationMethodId": verification_method_id,
+    });
+    let bytes = canonical_json_value(&json!({
+        "profile": "oan-infrastructure-admission-signature-v1",
+        "document": value,
+    }));
+    value["proof"] = json!({
+        "type": "DataIntegrityProof",
+        "cryptosuite": match state.signing_key.crypto_suite() {
+            CryptoSuite::Sm2Sm3 => "oan-sm2-sm3-jcs-2026",
+            _ => "oan-eddsa-jcs-2026",
+        },
+        "verificationMethod": verification_method_id,
+        "proofPurpose": "authentication",
+        "proofValue": sign_bytes_multibase(&state.signing_key, bytes.as_bytes())?,
+    });
+    let binding = serde_json::from_value::<InfrastructureAdmissionBinding>(value)?;
+    binding
+        .validate_shape(&state.did)
+        .map_err(|error| anyhow!(error))?;
+    Ok(binding)
 }
 
 async fn fetch_cdn_resource_packages_batch(

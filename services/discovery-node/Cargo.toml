@@ -17,6 +17,8 @@ oan-credentials = { path = "../../../oan-protocol-common/crates/oan-credentials"
 oan-crypto.workspace = true
 oan-package.workspace = true
 oan-protocol.workspace = true
+oan-runtime-client = { path = "../../../oan-protocol-common/crates/oan-runtime-client" }
+oan-service-security = { path = "../../../oan-protocol-common/crates/oan-service-security" }
 oan-semantic-recommender.workspace = true
 oan-storage.workspace = true
 base64.workspace = true
