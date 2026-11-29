@@ -40,7 +40,13 @@ pub(crate) fn spawn(input: WorkerInput) {
         let boot_id = request_nonce("discovery-boot");
         loop {
             let delay = input.config.retry_seconds.max(1);
-            let next_delay = establish(&input, &boot_id).await.unwrap_or(delay);
+            let next_delay = match establish(&input, &boot_id).await {
+                Ok(next_delay) => next_delay,
+                Err(error) => {
+                    eprintln!("infrastructure admission attempt failed: {error}");
+                    delay
+                }
+            };
             sleep(Duration::from_secs(next_delay.max(1))).await;
         }
     });
@@ -123,7 +129,7 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
         .and_then(Value::as_str)
         .ok_or("admission_request_malformed")?
         .to_owned();
-    let context = json!({"identityRef":"discovery","peerDid":input.root_did,"purpose":"infrastructure-node-admission","protocol":"http","operation":"infrastructure.admission.connect","sessionId":challenge.request_id});
+    let context = json!({"identityRef":"discovery","peerDid":input.root_did,"purpose":"infrastructure-node-admission","protocol":"oan-infrastructure-admission","protocolVersion":"1.0","operation":"infrastructure.admission.establish","sessionId":challenge.request_id});
     let verified = runtime.presentation_frame(json!({"schemaVersion":"1","requestId":request_id("admission-request-verify"),"operation":"presentation.request.verify","input":{"context":context,"signedRequest":signed_request}})).await?;
     if verified.get("decision").and_then(Value::as_str) != Some("allow") {
         return Err("admission_node_signature_invalid".to_owned());
@@ -207,7 +213,21 @@ async fn post_json_with_exact_retry<T: Serialize + ?Sized>(
                 }
             }
             Ok(response) if response.status().is_server_error() && attempt < 2 => {}
-            Ok(_) => return Err(rejection_code.to_owned()),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let code = response
+                    .bytes()
+                    .await
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| {
+                        value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                return Err(code.unwrap_or_else(|| format!("{rejection_code}_http_{status}")));
+            }
             Err(_) if attempt < 2 => {}
             Err(_) => return Err("admission_root_unavailable".to_owned()),
         }
