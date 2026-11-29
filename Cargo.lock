@@ -1038,7 +1038,7 @@ dependencies = [
  "json-patch",
  "reqwest 0.13.5",
  "serde",
- "serde_jcs",
+ "serde_jcs 0.1.0",
  "serde_json",
  "sha2 0.10.9",
  "ssi-dids-core",
@@ -1058,7 +1058,7 @@ dependencies = [
  "async-trait",
  "iref",
  "multibase 0.8.0",
- "serde_jcs",
+ "serde_jcs 0.1.0",
  "serde_json",
  "ssi-crypto",
  "ssi-dids-core",
@@ -2436,7 +2436,7 @@ dependencies = [
  "permutohedron",
  "pretty_dtoa",
  "rdf-types",
- "ryu-js",
+ "ryu-js 0.2.2",
  "serde",
  "smallvec",
  "static-iref",
@@ -2508,7 +2508,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "479dfd2ad8e4b4ae076b031f72ef2f3791f65e2a0f51e5f3408dbf716c4c2f82"
 dependencies = [
  "lexical",
- "ryu-js",
+ "ryu-js 0.2.2",
  "serde",
  "smallvec",
 ]
@@ -2537,7 +2537,7 @@ dependencies = [
  "json-number",
  "locspan",
  "locspan-derive",
- "ryu-js",
+ "ryu-js 0.2.2",
  "serde",
  "smallstr",
  "smallvec",
@@ -3086,7 +3086,9 @@ dependencies = [
  "oan-crypto",
  "oan-protocol",
  "serde",
+ "serde_jcs 0.4.0",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.18",
 ]
 
@@ -4212,6 +4214,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6518fc26bced4d53678a22d6e423e9d8716377def84545fe328236e3af070e7f"
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "ryu_floating_decimal"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4316,6 +4324,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-transcode"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "655b0cffa180a1a71ed523dc0a9aa9a2711f5d172c2f066393e76f386e9bba3c"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "serde_cbor"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4351,8 +4368,20 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cacecf649bc1a7c5f0e299cc813977c6a78116abda2b93b1ee01735b71ead9a8"
 dependencies = [
- "ryu-js",
+ "ryu-js 0.2.2",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "serde_jcs"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4966857b5b2e83ae3cee6ce41480b800b3bf7a74597cf4a1ee47c5d4d63ed002"
+dependencies = [
+ "ryu-js 1.0.4",
+ "serde",
+ "serde-transcode",
  "serde_json",
 ]
 
@@ -5166,7 +5195,7 @@ dependencies = [
  "linked-data",
  "rdf-types",
  "serde",
- "serde_jcs",
+ "serde_jcs 0.1.0",
  "serde_json",
  "thiserror 1.0.69",
 ]
@@ -5214,7 +5243,7 @@ dependencies = [
  "rand 0.8.6",
  "rsa 0.6.1",
  "serde",
- "serde_jcs",
+ "serde_jcs 0.1.0",
  "serde_json",
  "simple_asn1",
  "ssi-claims-core",
