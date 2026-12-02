@@ -50,6 +50,18 @@ The optional `services/embedding-service` provides an HTTP embedding provider
 for multilingual semantic discovery experiments and production configurations
 that use an external embedding model behind a small local API.
 
+## Internal Module Map
+
+`services/discovery-node/src/main.rs` retains CLI parsing, runtime construction,
+listener startup, and shutdown control. `bootstrap` and `app` assemble the
+service; `sync`, `index`, and `rejected_packages` own ingestion, projection, and
+recovery boundaries; `query` and `capability` own structured read paths; the
+`semantic_*` modules retain semantic indexing, rebuilding, text preparation,
+and query behavior; `status`, configuration, and error modules remain supporting
+modules. The private `tests` module preserves the original in-process test
+inventory. The layout does not change the embedding-service contract, public
+routes, storage schema, or cross-repository dependencies.
+
 ## Local Checks
 
 ```powershell
