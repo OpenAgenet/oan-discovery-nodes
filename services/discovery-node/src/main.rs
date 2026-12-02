@@ -6,10 +6,13 @@
 // Email: jlxufly@gmail.com
 
 mod admission;
+mod app;
 mod config;
+mod error;
 mod runtime_config;
 use admission::{spawn_worker, AdmissionMode, AdmissionState, WorkerInput};
 use config::*;
+use error::{ApiError, ApiResult};
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
@@ -647,54 +650,6 @@ struct SemanticEvaluationCaseReport {
     expected_dids: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
-struct ErrorBody {
-    error: String,
-}
-
-#[derive(Debug)]
-struct ApiError {
-    status: StatusCode,
-    message: String,
-}
-
-impl ApiError {
-    fn internal(error: anyhow::Error) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
-        }
-    }
-
-    fn bad_request(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::BAD_REQUEST,
-            message: message.into(),
-        }
-    }
-
-    fn unauthorized(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::UNAUTHORIZED,
-            message: message.into(),
-        }
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(ErrorBody {
-                error: self.message,
-            }),
-        )
-            .into_response()
-    }
-}
-
-type ApiResult<T> = std::result::Result<Json<T>, ApiError>;
-
 fn semantic_rebuild_progress_key(stage: SemanticRebuildStage) -> String {
     format!("semantic_rebuild_progress:{}", stage.as_str())
 }
@@ -767,45 +722,7 @@ async fn async_main(config: Config, command: Option<oan_config::NodeCommand>) ->
     }
     let state = build_app_state(config.clone()).await?;
 
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/ready", get(ready))
-        .route("/discovery/did", get(discovery_did_document))
-        .route("/routes/{did}", get(route_lookup))
-        .route("/discovery/status", get(api_status))
-        .route("/discovery/root-authorization", get(api_root_authorization))
-        .route("/discovery/authorized-domains", get(api_authorized_domains))
-        .route(
-            "/discovery/resources/sync-authorized",
-            post(sync_resources_from_authorized_summary),
-        )
-        .route("/discovery/sync/history", get(api_sync_history))
-        .route("/discovery/index/stats", get(api_index_stats))
-        .route("/discovery/query/stats", get(api_query_stats))
-        .route("/discovery/index/resources", get(api_index_resources))
-        .route(
-            "/discovery/index/resources/visibility",
-            post(api_index_resource_visibility),
-        )
-        .route(
-            "/discovery/index/resources/{did}",
-            get(api_index_resource_detail),
-        )
-        .route("/discovery/resources/query", post(resource_query))
-        .route("/discovery/query/suggestions", post(api_query_suggestions))
-        .route("/discovery/query/explain", post(api_query_explain))
-        .route("/discovery/rejected-packages", get(api_rejected_packages))
-        .route(
-            "/discovery/rejected-packages/backfill",
-            post(api_backfill_rejected_packages),
-        )
-        .route(
-            "/discovery/rejected-packages/resolved/audit",
-            post(api_audit_resolved_rejected_packages),
-        )
-        .route("/discovery/capability-tree", get(api_capability_tree))
-        .layer(build_cors_layer(&config.cors)?)
-        .with_state(state.clone());
+    let app = app::build_router(&state)?;
 
     if (state.sqlite.is_some() || state.postgres.is_some()) && state.config.debug.export_snapshots {
         let debug_state = state.clone();
