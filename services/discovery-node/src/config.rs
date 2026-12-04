@@ -56,6 +56,8 @@ pub(super) struct InfrastructureAdmissionConfig {
     pub runtime_owner_pid: Option<u32>,
     #[serde(default)]
     pub root_did_document_hash: Option<String>,
+    #[serde(default = "default_admission_vp_cryptosuites")]
+    pub vp_cryptosuites: Vec<String>,
     #[serde(default = "default_admission_retry_seconds")]
     pub retry_seconds: u64,
     #[serde(default = "default_admission_clock_skew_seconds")]
@@ -73,6 +75,7 @@ impl Default for InfrastructureAdmissionConfig {
             runtime_owner_uid: None,
             runtime_owner_pid: None,
             root_did_document_hash: None,
+            vp_cryptosuites: default_admission_vp_cryptosuites(),
             retry_seconds: default_admission_retry_seconds(),
             max_clock_skew_seconds: default_admission_clock_skew_seconds(),
         }
@@ -85,6 +88,10 @@ fn default_infrastructure_admission_mode() -> String {
 
 fn default_admission_retry_seconds() -> u64 {
     5
+}
+
+fn default_admission_vp_cryptosuites() -> Vec<String> {
+    vec!["eddsa-jcs-2022".to_owned()]
 }
 
 fn default_admission_clock_skew_seconds() -> i64 {
@@ -420,6 +427,34 @@ pub(super) fn load_config_details(
             "security.infrastructure_admission.root_did_document_hash is required when enabled"
         ));
     }
+    if config
+        .security
+        .infrastructure_admission
+        .vp_cryptosuites
+        .is_empty()
+        || config
+            .security
+            .infrastructure_admission
+            .vp_cryptosuites
+            .iter()
+            .any(|suite| {
+                !matches!(
+                    suite.as_str(),
+                    "eddsa-jcs-2022" | "oan-sm2-sm3-jcs-2026" | "mldsa44-jcs-2024"
+                )
+            })
+        || {
+            let suites = &config.security.infrastructure_admission.vp_cryptosuites;
+            suites
+                .iter()
+                .enumerate()
+                .any(|(index, suite)| suites[..index].contains(suite))
+        }
+    {
+        return Err(anyhow::anyhow!(
+            "invalid security.infrastructure_admission.vp_cryptosuites"
+        ));
+    }
     if config.server.host.trim().is_empty() {
         return Err(anyhow::anyhow!("server.host is required"));
     }
@@ -514,6 +549,10 @@ const FIELDS: &[oan_config::Field] = &[
     oan_config::Field {
         path: "security.infrastructure_admission.root_did_document_hash",
         kind: oan_config::Kind::String,
+    },
+    oan_config::Field {
+        path: "security.infrastructure_admission.vp_cryptosuites",
+        kind: oan_config::Kind::List,
     },
     oan_config::Field {
         path: "security.infrastructure_admission.retry_seconds",

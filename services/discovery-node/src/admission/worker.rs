@@ -10,12 +10,13 @@ use oan_crypto::{
     canonical_json_value, hash_json_with_suite, sign_bytes_multibase, verify_bytes_multibase,
     verifying_key_from_method, SigningKey,
 };
+use oan_protocol::identity_runtime::OanVpOperation;
 use oan_protocol::infrastructure_admission::{
     InfrastructureAdmissionChallengeRequest, InfrastructureAdmissionGrant,
     InfrastructureAdmissionProof, InfrastructureNodeRole,
     INFRASTRUCTURE_ADMISSION_CHALLENGE_PROFILE,
 };
-use oan_runtime_client::{local_runtime_transport, RuntimeClient};
+use oan_runtime_client::{local_runtime_transport, validate_capabilities, RuntimeClient};
 use oan_service_security::{
     find_relationship_method, request_id, request_nonce, VerificationRelationship,
 };
@@ -72,8 +73,24 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
         "discovery-admission".to_owned(),
         Some("infrastructure".to_owned()),
     )?;
+    let runtime_capabilities = validate_capabilities(
+        runtime
+            .capabilities(&request_id("admission-capabilities"))
+            .await?,
+        &[
+            OanVpOperation::RequestVerify,
+            OanVpOperation::PresentationCreate,
+        ],
+    )?;
+    let supported_cryptosuites = select_runtime_cryptosuites(
+        &input.config.vp_cryptosuites,
+        &runtime_capabilities.cryptosuites,
+    );
+    if supported_cryptosuites.is_empty() {
+        return Err("admission_protocol_unsupported".to_owned());
+    }
     let request_id_value = request_id("infrastructure-admission");
-    let cryptosuite = match input.signing_key.crypto_suite() {
+    let challenge_cryptosuite = match input.signing_key.crypto_suite() {
         CryptoSuite::Sm2Sm3 => "oan-sm2-sm3-jcs-2026",
         _ => "eddsa-jcs-2022",
     };
@@ -90,7 +107,7 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
         "didDocumentStableHash": input.did_document_hash,
         "clientNonce": request_nonce("infrastructure-admission"),
         "supportedVpProfiles": ["oan-vp"],
-        "supportedCryptosuites": [cryptosuite],
+        "supportedCryptosuites": supported_cryptosuites,
         "supportedProtocolVersions": ["1.0"]
     });
     let signature_input = canonical_json_value(&json!({
@@ -99,7 +116,7 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
     }));
     challenge_value["proof"] = serde_json::to_value(InfrastructureAdmissionProof {
         proof_type: "DataIntegrityProof".to_owned(),
-        cryptosuite: cryptosuite.to_owned(),
+        cryptosuite: challenge_cryptosuite.to_owned(),
         verification_method: format!("{}#key-1", input.subject_did),
         proof_purpose: "authentication".to_owned(),
         proof_value: sign_bytes_multibase(&input.signing_key, signature_input.as_bytes())
@@ -129,12 +146,14 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
         .and_then(Value::as_str)
         .ok_or("admission_request_malformed")?
         .to_owned();
+    let negotiated_cryptosuite =
+        negotiated_presentation_cryptosuite(&signed_request, &supported_cryptosuites)?;
     let context = json!({"identityRef":"discovery","peerDid":input.root_did,"purpose":"infrastructure-node-admission","protocol":"oan-infrastructure-admission","protocolVersion":"1.0","operation":"infrastructure.admission.establish","sessionId":challenge.request_id});
     let verified = runtime.presentation_frame(json!({"schemaVersion":"1","requestId":request_id("admission-request-verify"),"operation":"presentation.request.verify","input":{"context":context,"signedRequest":signed_request}})).await?;
     if verified.get("decision").and_then(Value::as_str) != Some("allow") {
         return Err("admission_node_signature_invalid".to_owned());
     }
-    let created = runtime.presentation_frame(json!({"schemaVersion":"1","requestId":request_id("admission-presentation-create"),"operation":"presentation.create","input":{"context":context,"signedRequest":signed_request}})).await?;
+    let created = runtime.presentation_frame(json!({"schemaVersion":"1","requestId":request_id("admission-presentation-create"),"operation":"presentation.create","input":{"context":context,"signedRequest":signed_request,"cryptosuite":negotiated_cryptosuite}})).await?;
     if created.get("decision").and_then(Value::as_str) != Some("allow") {
         return Err("admission_vp_invalid".to_owned());
     }
@@ -182,6 +201,25 @@ async fn establish(input: &WorkerInput, boot_id: &str) -> Result<u64, String> {
         .max(1) as u64;
     input.state.install(grant);
     Ok(refresh_after)
+}
+
+fn select_runtime_cryptosuites(configured: &[String], runtime: &[String]) -> Vec<String> {
+    configured
+        .iter()
+        .filter(|suite| runtime.contains(suite))
+        .cloned()
+        .collect()
+}
+
+fn negotiated_presentation_cryptosuite<'a>(
+    signed_request: &'a Value,
+    advertised: &[String],
+) -> Result<&'a str, String> {
+    signed_request
+        .pointer("/request/requestBinding/infrastructureAdmission/vpCryptosuite")
+        .and_then(Value::as_str)
+        .filter(|suite| advertised.iter().any(|value| value == suite))
+        .ok_or_else(|| "admission_protocol_unsupported".to_owned())
 }
 
 async fn post_json_with_exact_retry<T: Serialize + ?Sized>(
@@ -283,3 +321,4 @@ async fn verify_grant(
     verify_bytes_multibase(&key, bytes.as_bytes(), &grant.proof.proof_value)
         .map_err(|_| "admission_node_signature_invalid".to_owned())
 }
+
